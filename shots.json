@@ -1,0 +1,6 @@
+[
+  { "name": "1-battle.jpg", "query": "?shot=battle&seed=thornbanner" },
+  { "name": "2-title.jpg", "query": "?shot=title&seed=thornbanner" },
+  { "name": "3-campaign.jpg", "query": "?shot=campaign&seed=thornbanner" },
+  { "name": "4-boss.jpg", "query": "?shot=boss&seed=thornbanner" }
+]
