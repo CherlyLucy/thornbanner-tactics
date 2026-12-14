@@ -98,14 +98,14 @@ export const SHOP = [
 // Map rows use TERRAIN chars. spawns: player start tiles in roster order.
 // foes: [class, x, y]. objective: rout | defend | seize | protect | boss.
 export const BATTLES = [
-  { name: 'I. Embers on the Road', objective: 'rout', gold: 90,
+  { name: 'I. Embers on the Road', objective: 'rout', gold: 90, bonus: { kind: 'swift', turns: 5, gold: 40, desc: 'Rout the raiders by turn 5' },
     intro: 'Raiders burned the tollhouse at dawn. Rout them before the road closes.',
     map: [
       '..FF....F...', '.F..RR...H..', '....RR..FF..', '..H.RR......',
       '....RR..##..', '.FF.RR..#...', '....RR...F..', '..F.RR.H....', '....RR......'],
     spawns: [[1, 7], [0, 6], [1, 8], [0, 8], [2, 7]],
     foes: [['raider', 9, 2], ['raider', 10, 5], ['marauder', 11, 1], ['wolf', 9, 7], ['raider', 8, 4]] },
-  { name: 'II. Hold Thornwick', objective: 'defend', turns: 6, villageHp: 48, gold: 110,
+  { name: 'II. Hold Thornwick', objective: 'defend', turns: 6, villageHp: 48, gold: 110, bonus: { kind: 'village', hp: 36, gold: 40, desc: 'Thornwick ends with 36+ village HP' },
     intro: 'Hold the village for 6 turns. Raiders will torch the houses if they reach them.',
     map: [
       '..F....F....', '.F..VV...H..', '....VV..F...', '..H....##...',
@@ -113,7 +113,7 @@ export const BATTLES = [
     spawns: [[3, 4], [2, 5], [3, 6], [4, 5], [2, 3]],
     foes: [['raider', 10, 1], ['raider', 11, 4], ['marauder', 11, 7], ['wolf', 10, 8], ['brute', 11, 2], ['raider', 9, 6]],
     reinforcements: [{ turn: 3, foes: [['wolf', 11, 0], ['raider', 11, 8]] }] },
-  { name: 'III. The River Keep', objective: 'seize', gold: 120,
+  { name: 'III. The River Keep', objective: 'seize', gold: 120, bonus: { kind: 'swift', turns: 6, gold: 50, desc: 'Seize the keep gate by turn 6' },
     intro: 'Cross the bridge and seize the keep gate. Archers own the high bank.',
     map: [
       '..F.~.H..##K', '.F..~....#..', '....~..F....', '..H.~.......',
@@ -121,14 +121,14 @@ export const BATTLES = [
     spawns: [[1, 4], [0, 3], [1, 5], [0, 5], [2, 4]],
     foes: [['marauder', 7, 1], ['marauder', 8, 6], ['raider', 6, 4], ['brute', 9, 3], ['cultist', 10, 2], ['raider', 9, 7]],
     seize: [11, 0] },
-  { name: 'IV. Escort of Ashes', objective: 'protect', gold: 130,
+  { name: 'IV. Escort of Ashes', objective: 'protect', gold: 130, bonus: { kind: 'mira', hp: 12, gold: 50, desc: 'Elder Mira ends with 12+ HP' },
     intro: 'Elder Mira carries the village charter. Keep her alive and rout the cult.',
     map: [
       '..F..A..F...', '.F..AA..#...', '....A...#H..', '..H.AA......',
       '....AA..F...', '.F..AA......', '....A...##..', '..F.AA..F...', '....AA......'],
     spawns: [[1, 4], [0, 3], [1, 5], [0, 6], [2, 4]],
     foes: [['cultist', 9, 1], ['cultist', 10, 6], ['wolf', 10, 3], ['wolf', 9, 8], ['brute', 10, 4], ['raider', 8, 2], ['marauder', 11, 7]] },
-  { name: 'V. The Ashen Herald', objective: 'boss', gold: 200,
+  { name: 'V. The Ashen Herald', objective: 'boss', gold: 200, bonus: { kind: 'flawless', gold: 80, desc: 'No hero falls to the Herald' },
     intro: 'Vex walks the burning frontier. Break the Herald — mind the fire, and what wakes at half health.',
     map: [
       '..F.AA..F...', '.F.AALLA.#..', '....A..A....', '..H.AA..H...',
@@ -149,7 +149,7 @@ export function newCampaign(seed, difficulty = 'standard') {
   return {
     seed: String(seed), difficulty, battleIndex: 0, gold: 60, potions: 2,
     roster: HEROES.map(h => ({ ...h, level: 1, xp: 0, perks: [], gear: { atk: 0, def: 0, move: 0 }, wounded: false, alive: true })),
-    stats: { turns: 0, kills: 0, losses: 0, damageDealt: 0, damageTaken: 0, heals: 0, rallies: 0 },
+    stats: { turns: 0, kills: 0, losses: 0, damageDealt: 0, damageTaken: 0, heals: 0, rallies: 0, bonuses: 0 },
     pendingPerks: [], // [{heroId, choices:[perk,perk]}]
   };
 }
@@ -757,6 +757,45 @@ export function intentOf(s, u) {
   return { icon: '➜', label: 'Advances' };
 }
 
+// Danger zone: every tile an enemy could strike on its next activation —
+// reachable destinations (real Dijkstra over terrain/occupancy) expanded by
+// weapon range, with line-of-sight for ranged weapons. Stunned foes are
+// excluded: they lose their activation. Returns Map key -> {x, y, count}
+// where count is how many distinct enemies threaten the tile.
+export function dangerTiles(s) {
+  const out = new Map();
+  for (const u of allies(s, 'enemy')) {
+    if (u.status.stun > 0) continue;
+    const seen = new Set();
+    for (const dest of reachable(s, u).values()) {
+      const [lo, hi] = effectiveRange(s, u, dest);
+      for (let y = Math.max(0, dest.y - hi); y <= Math.min(H - 1, dest.y + hi); y++)
+        for (let x = Math.max(0, dest.x - hi); x <= Math.min(W - 1, dest.x + hi); x++) {
+          const d = Math.abs(x - dest.x) + Math.abs(y - dest.y);
+          if (d < lo || d > hi || seen.has(key(x, y))) continue;
+          if (terrainAt(s, x, y).los) continue;
+          if (d > 1 && !hasLOS(s, dest, { x, y })) continue;
+          seen.add(key(x, y));
+          const cur = out.get(key(x, y)) || { x, y, count: 0 };
+          cur.count++; out.set(key(x, y), cur);
+        }
+    }
+  }
+  return out;
+}
+
+// Optional bonus objective: evaluated live for the HUD, paid in settleBattle.
+export function bonusObjective(s) {
+  const b = s.def.bonus;
+  if (!b) return null;
+  let met = false, progress = '';
+  if (b.kind === 'swift') { met = s.turn <= b.turns; progress = 'turn ' + s.turn + '/' + b.turns; }
+  else if (b.kind === 'village') { met = s.villageHp >= b.hp; progress = 'village ' + Math.max(0, s.villageHp) + '/' + b.hp + ' HP'; }
+  else if (b.kind === 'mira') { const m = s.units.find(u => u.npc); met = !!m && m.alive && m.hp >= b.hp; progress = m ? 'Mira ' + Math.max(0, m.hp) + '/' + b.hp + ' HP' : ''; }
+  else if (b.kind === 'flawless') { const fallen = s.units.filter(u => u.side === 'player' && !u.npc && !u.alive).length; met = fallen === 0; progress = fallen ? fallen + ' fallen' : 'all standing'; }
+  return { ...b, met, progress };
+}
+
 // --- between battles ---------------------------------------------------------
 export function settleBattle(campaign, s) {
   const won = s.over === 'victory';
@@ -777,12 +816,17 @@ export function settleBattle(campaign, s) {
       if (pool.length) campaign.pendingPerks.push({ heroId: hero.id, choices: pool.slice(0, 2) });
     }
   }
-  if (won) { campaign.gold += s.def.gold; campaign.battleIndex++; }
+  let bonus = 0;
+  if (won) {
+    const bo = bonusObjective(s);
+    if (bo && bo.met) { bonus = bo.gold; campaign.stats.bonuses = (campaign.stats.bonuses || 0) + 1; }
+    campaign.gold += s.def.gold + bonus; campaign.battleIndex++;
+  }
   // wounded heroes who sat this battle out recover for the next
   for (const hero of campaign.roster) {
     if (hero.wounded && !s.units.some(u => u.heroId === hero.id)) hero.wounded = false;
   }
-  return { won, fallen, campaignOver: campaign.battleIndex >= BATTLES.length };
+  return { won, fallen, bonus, campaignOver: campaign.battleIndex >= BATTLES.length };
 }
 export function applyPerk(campaign, heroId, perkId) {
   const hero = campaign.roster.find(h => h.id === heroId);
@@ -810,7 +854,7 @@ export function buyItem(campaign, itemId, heroId) {
 export function campaignGrade(campaign, won) {
   const st = campaign.stats;
   if (!won) return { grade: '—', label: 'The frontier falls silent.' };
-  let score = 100 - st.losses * 9 - Math.max(0, st.turns - 34) * 1.2 + st.rallies * 2;
+  let score = 100 - st.losses * 9 - Math.max(0, st.turns - 34) * 1.2 + st.rallies * 2 + (st.bonuses || 0) * 2;
   if (campaign.difficulty === 'hardcore') score += 12;
   if (campaign.difficulty === 'story') score -= 8;
   const grade = score >= 92 ? 'S' : score >= 80 ? 'A' : score >= 66 ? 'B' : score >= 50 ? 'C' : 'D';
